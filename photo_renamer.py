@@ -97,6 +97,7 @@ class PhotoRenamerApp:
             pass
             
         self.target_dir = tk.StringVar(value=os.getcwd())
+        self.sort_mode = tk.StringVar(value="date")
         self.queue = queue.Queue()
         self.is_running = False
         
@@ -154,7 +155,17 @@ class PhotoRenamerApp:
         
         self.btn_browse = ttk.Button(dir_frame, text="폴더 열기", command=self.browse_folder)
         self.btn_browse.pack(side=tk.RIGHT)
-        
+
+        # 2-1. 정리 기준 선택 영역
+        mode_frame = ttk.LabelFrame(main_frame, text=" 정리 기준 ", padding="10")
+        mode_frame.pack(fill=tk.X, pady=(0, 15))
+
+        self.radio_date = ttk.Radiobutton(mode_frame, text="촬영 날짜별로 폴더 생성 (기본)", variable=self.sort_mode, value="date")
+        self.radio_date.pack(side=tk.LEFT, padx=(0, 20))
+
+        self.radio_region = ttk.Radiobutton(mode_frame, text="촬영 지역별로 폴더 생성", variable=self.sort_mode, value="region")
+        self.radio_region.pack(side=tk.LEFT)
+
         # 3. 진행도 및 동작 버튼 영역
         control_frame = ttk.Frame(main_frame)
         control_frame.pack(fill=tk.X, pady=(0, 10))
@@ -200,26 +211,37 @@ class PhotoRenamerApp:
             messagebox.showerror("오류", "선택된 폴더가 유효하지 않습니다.")
             return
             
+        sort_mode = self.sort_mode.get()
+
         self.is_running = True
         self.btn_start.config(state="disabled")
         self.btn_browse.config(state="disabled")
         self.entry_dir.config(state="disabled")
+        self.radio_date.config(state="disabled")
+        self.radio_region.config(state="disabled")
         self.progress['value'] = 0
         self.log_text.delete("1.0", tk.END)
-        
-        # 백그라운드 스레드에서 정리 로직 작동
-        threading.Thread(target=self.worker_thread, args=(path,), daemon=True).start()
 
-    def worker_thread(self, target_dir):
+        # 백그라운드 스레드에서 정리 로직 작동
+        threading.Thread(target=self.worker_thread, args=(path, sort_mode), daemon=True).start()
+
+    def worker_thread(self, target_dir, sort_mode):
         self.queue.put(("status", "사진 검색 중..."))
         self.queue.put(("log", f"작업 폴더: {target_dir}\n"))
         
         geolocator = Nominatim(user_agent="geo_photo_folder_renamer_v2")
         
+        # 대소문자 구분 없는 파일 시스템(macOS, Windows)에서는 '*.jpg'와 '*.JPG'가
+        # 동일한 파일을 중복으로 찾아내므로, 정규화된 경로 기준으로 중복을 제거한다.
         extensions = ('*.jpg', '*.jpeg', '*.png', '*.JPG', '*.JPEG', '*.PNG')
         photo_files = []
+        seen_paths = set()
         for ext in extensions:
-            photo_files.extend(glob.glob(os.path.join(target_dir, ext)))
+            for path in glob.glob(os.path.join(target_dir, ext)):
+                normalized = os.path.normcase(os.path.abspath(path))
+                if normalized not in seen_paths:
+                    seen_paths.add(normalized)
+                    photo_files.append(path)
             
         if not photo_files:
             self.queue.put(("log", "\n[안내] 처리할 사진 파일(*.jpg, *.jpeg, *.png)이 존재하지 않습니다.\n"))
@@ -318,22 +340,28 @@ class PhotoRenamerApp:
 
                 # 파일명 금지 문자 정제
                 addr_name = addr_name.replace(" ", "_").replace("/", "_").replace("\\", "_")
-                
-                # 3. 폴더명 결정: "지역_일자" (예: 역삼동_20260820)
-                folder_name = f"{addr_name}_{date_str}"
+
+                # 3. 정리 기준에 따라 폴더명 및 파일명 베이스 결정
+                if sort_mode == "region":
+                    folder_name = addr_name
+                    file_base = base_name  # 원본 파일명 유지
+                else:  # "date" (기본)
+                    folder_name = date_str
+                    file_base = addr_name
+
                 output_folder = os.path.join(dir_name, folder_name)
-                
+
                 # 폴더가 없으면 생성
                 if not os.path.exists(output_folder):
                     os.makedirs(output_folder)
 
                 # 4. 새 파일명 결정 및 중복 처리 (숫자 붙이기)
                 count = 1
-                new_name = f"{addr_name}{base_ext}"
+                new_name = f"{file_base}{base_ext}"
                 new_path = os.path.join(output_folder, new_name)
-                
+
                 while os.path.exists(new_path):
-                    new_name = f"{addr_name}_{count}{base_ext}"
+                    new_name = f"{file_base}_{count}{base_ext}"
                     new_path = os.path.join(output_folder, new_name)
                     count += 1
                     
@@ -355,6 +383,8 @@ class PhotoRenamerApp:
         self.btn_start.config(state="normal")
         self.btn_browse.config(state="normal")
         self.entry_dir.config(state="normal")
+        self.radio_date.config(state="normal")
+        self.radio_region.config(state="normal")
         self.status_lbl.config(text="작업 완료")
 
         msg = f"정리 작업이 완료되었습니다!\n\n중복 제거: {duplicate_count}건\n성공: {success_count}건\n실패: {fail_count}건"
