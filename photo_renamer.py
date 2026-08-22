@@ -1,6 +1,7 @@
 import os
 import glob
 import hashlib
+import re
 import threading
 import queue
 import time
@@ -76,10 +77,17 @@ def compute_file_hash(file_path, chunk_size=65536):
             hasher.update(chunk)
     return hasher.hexdigest()
 
+LOT_NUMBER_PATTERN = re.compile(r'\s*(?:산\s*)?\d+(?:-\d+)?번지\s*')
+
+def strip_lot_number(name):
+    """지번(예: '388번지', '산12-3번지') 부분을 제거하고 동/리 이름만 남깁니다."""
+    cleaned = LOT_NUMBER_PATTERN.sub(' ', name).strip()
+    return cleaned if cleaned else name
+
 def extract_dong_or_ri(address_details):
     for key in ['suburb', 'village', 'town', 'neighborhood', 'city_district']:
         if key in address_details:
-            return address_details[key]
+            return strip_lot_number(address_details[key])
     return "알수없는지역"
 
 class PhotoRenamerApp:
@@ -347,7 +355,7 @@ class PhotoRenamerApp:
                     file_base = base_name  # 원본 파일명 유지
                 else:  # "date" (기본)
                     folder_name = date_str
-                    file_base = addr_name
+                    file_base = f"{addr_name}_{date_str}"
 
                 output_folder = os.path.join(dir_name, folder_name)
 
